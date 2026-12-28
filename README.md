@@ -30,7 +30,3 @@ Make · Apify (Google Maps Scraper) · Google Sheets · Anthropic Claude
 ## What a client version looks like
 
 Your market and your categories, with enriched rows handed off to your CRM instead of a sheet, spend caps and error alerts watched, and — before any scraped contact is used — the list scrubbed against do-not-call rules and basic email-compliance practice. The pattern scales; the public version stays generic on purpose.
-
----
-
-Implemented from the Maker Zero curriculum by Nick Saraev. Built, tested, and documented by Roderick Adams.
