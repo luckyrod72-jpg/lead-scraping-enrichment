@@ -1,87 +1,36 @@
-# B7 — Lead Scraping & Enrichment (Make)
+# Lead Scraping & Enrichment
+
+A Make automation that builds a clean prospect list: it pulls local-business listings from Google Maps, drops any business already on the list, and fills in the contact details each business publishes on its own website.
+
+## The problem it solves
+
+Building a prospect list by hand is hours of copy-paste. Bought lists are stale, padded, and shared with every competitor. And a list that isn't de-duplicated wastes outreach on businesses already contacted — or contacts the same business twice.
 
 ## What it does
 
-Pulls local-business listings from Google Maps via an Apify actor, drops any business already in the sheet (matched on `place_id`), lands each new business as a raw row in Google Sheets, fetches the business's own website, has Claude extract publicly listed contact details (email, phone, contact page) plus a normalized category and a one-line summary, and writes those fields back to the same row. Rows whose website fails are marked `failed` with a reason, so nothing disappears silently.
+- A Maps search (market, category, and a hard spend cap per run) pulls the listings.
+- Each record is checked against the sheet by its unique place ID. Businesses already listed are dropped — re-running the same search never creates a duplicate.
+- For every genuinely new business, the system visits its website and the AI extracts only the contact details actually published there — email, phone, contact page — plus a normalized category and a one-line summary. Nothing is guessed or filled in from outside sources.
+- Every row ends in an honest state: enriched, no contact found, or failed — with the reason written on the row. Nothing disappears silently.
 
-Test configuration: search "coffee shop", location "Chicago, USA", up to 15 places per run, Apify cost cap $0.50 per run.
+This is a deliberately generic demonstration build, tested on coffee shops in Chicago with a $0.50 spend cap per run.
 
-## How it works, module by module
+## Evidence it works
 
-| # | Module | What it does |
-|---|--------|--------------|
-| 1 | Apify: Run an Actor | Runs the Google Maps Scraper actor (`compass/crawler-google-places`) synchronously. Input: search string, location, `maxCrawledPlacesPerSearch: 15`, no reviews/images/contact scraping. `maxTotalChargeUsd: 0.5` caps the spend per run. |
-| 2 | Apify: Get Dataset Items | Reads the run's default dataset (clean JSON, limit 25). Must use the same Apify connection as module 1, since the run's results belong to that account. |
-| — | Filter "Keep: has id, name and website" | Passes only records that have a `placeId`, a `title` and a `website`. |
-| 3 | Google Sheets: Search Rows | De-dupe lookup: searches column A (`place_id`) for the record's `placeId`, limit 1. |
-| — | Filter "New record only" | Continues only when the search returned 0 rows, so known businesses are dropped. |
-| 4 | Google Sheets: Add a Row | Lands the raw row: place_id, name, category, address, listed phone, website, maps URL, `scraped_at`, `status = raw`. |
-| 5 | HTTP: Make a request | GET on the business website (20 s timeout, follows redirects). Error handler: module 13 marks the row `failed` / "website unreachable", then module 14 (Ignore) lets the run continue. |
-| 6 | Router | Route 1: HTTP status < 400. Route 2: HTTP status >= 400. |
-| 7 | Text parser: HTML to text | Converts the page HTML to plain text. |
-| 8 | JSON: Create JSON | Builds the prompt payload: name, listed category, website, and up to 12,000 characters of site text. |
-| 9 | Anthropic Claude: Make an API call | `POST /v1/messages`, model `claude-sonnet-5-5`, max 400 tokens. The system prompt allows only details written in the site text (never guessed) and returns JSON with `email`, `phone`, `contact_page`, `category`, `summary`. |
-| 10 | JSON: Parse JSON | Parses Claude's reply (strips stray code fences). Error handler: module 20 marks the row `failed` / "enrichment output could not be parsed", then module 21 (Ignore). |
-| 11 | Google Sheets: Update a Row | Writes the enriched fields back to the row from module 4. Sets status `enriched` if an email or phone was found, otherwise `no_contact_found`. |
-| 12 | Google Sheets: Update a Row (route 2) | Marks the row `failed` with note "website returned HTTP <code>". |
+Two final runs (December 3, 2026), documented in `TEST-RECORD.md` with the canvas and before/after sheet screenshots in this repo:
 
-### Sheet layout (tab `Leads`)
+- **Run 1:** 15 businesses scraped → 8 enriched with contact details, 6 with no contact published, 1 failed (site refused the fetch, marked with its reason).
+- **Run 2:** the sheet was seeded with one already-listed business on purpose. The scrape found it again — and the de-dupe step dropped it instead of writing it twice. Of the 12 new rows: 6 enriched, 4 no contact found, 2 failed with reasons.
+- In both runs, every landed row ended in a final status, with no billing or connection errors.
 
-`place_id | name | category | address | listed_phone | website | maps_url | scraped_at | status | email | site_phone | contact_page | category_normalized | summary | enriched_at | note`
+## Stack
 
-Status values: `raw` → `enriched` / `no_contact_found` / `failed`.
+Make · Apify (Google Maps Scraper) · Google Sheets · Anthropic Claude
 
-## What it takes to run it
+## What a client version looks like
 
-Import `B7-lead-scraping-enrichment.blueprint.sanitized.json` into Make, then replace the placeholders:
+Your market and your categories, with enriched rows handed off to your CRM instead of a sheet, spend caps and error alerts watched, and — before any scraped contact is used — the list scrubbed against do-not-call rules and basic email-compliance practice. The pattern scales; the public version stays generic on purpose.
 
-| Placeholder | Replace with |
-|-------------|--------------|
-| `<<APIFY_CONNECTION_ID>>` | Your Apify connection (modules 1 **and** 2: the same one) |
-| `<<GOOGLE_SHEETS_CONNECTION_ID>>` | Your Google Sheets connection (modules 3, 4, 11, 12, 13, 20) |
-| `<<ANTHROPIC_CONNECTION_ID>>` | Your Anthropic connection (module 9) |
-| `<<CONNECTION_LABEL>>` | Set automatically when you pick the connection |
-| `<<SPREADSHEET_ID>>` | Your Google Sheet with a `Leads` tab and the header row above |
-
-You need:
-- An Apify account with credit (each run is capped at $0.50 in module 1).
-- A Google Sheet with the header row above, in a `Leads` tab.
-- An Anthropic API connection in Make.
-
-Change the search string, location and `maxCrawledPlacesPerSearch` in module 1's input JSON to target a different market. Keep `maxCrawledPlacesPerSearch` at or under module 2's limit (25), or raise that limit too.
-
-## Final runs (2026-12-03)
-
-| Stage | Run 1: clean run | Run 2: de-dupe proof |
-|-------|-----------------:|---------------------:|
-| Scraped (Apify dataset items) | 15 | 15 |
-| Kept after filter (has id, name, website) | 15 | 13 |
-| Duplicates dropped (place_id already in sheet) | 0 | **1** |
-| Landed as raw rows | 15 | 12 |
-| Enriched | 8 | 6 |
-| No contact found | 6 | 4 |
-| Failed (marked with reason) | 1 (HTTP 403) | 2 (1 HTTP 403, 1 unparseable) |
-| Unparseable Claude output | 0 | 1 |
-
-In both runs, every landed row ended in a terminal status, and neither run had billing or connection errors.
-
-In run 2, the sheet was seeded with one already-used place_id. The scrape returned it again, and the de-dupe step dropped it, so it was not written twice. Run 1's seed came from the dev test and wasn't in that run's results, so nothing was dropped. See `TEST-RECORD.md` for the conditions and evidence.
-
-The earlier dev test (same day) kept 12 records: 8 enriched, 2 no_contact_found and 2 failed (HTTP 404/403).
-
-## Timezone note
-
-Make's organization timezone is **Eastern**. Run times in Make history and the `scraped_at` / `enriched_at` stamps written by `formatDate(now; ...)` read in Eastern time. This is expected, not a bug.
-
-## What a production version adds
-
-- **Asynchronous Apify runs.** Start the actor without waiting and trigger the rest of the scenario from Apify's run-succeeded webhook. This avoids the synchronous 300 s timeout on larger searches.
-- **Pagination.** Loop module 2 over offset/limit so runs above 25 places are not cut off.
-- **Data-store de-dupe.** Key a Make data store on `place_id` instead of searching the sheet row by row. This is faster and does not slow down as the sheet grows.
-- **Contact normalization.** Convert obfuscated emails (an "@" spelled out as "[at]") to standard form, normalize phones to E.164, and validate emails (syntax and MX) before marking a row `enriched`.
-- **Polite fetching.** Check robots.txt, add per-domain rate limiting, and retry once on 5xx or timeout before marking a row `failed`.
-- **Outreach compliance.** Before any scraped contact is used for outreach, scrub phones against the DNC list and keep CAN-SPAM basics (identification, opt-out) in every email sequence.
-- **Hand-off and alerts.** Push enriched rows to the CRM, and alert on run errors and on Apify spend.
-- **Scheduling.** Activate the schedule only after the steps above, with an Apify spend cap per day as well as per run.
+---
 
 Implemented from the Maker Zero curriculum by Nick Saraev. Built, tested, and documented by Roderick Adams.
